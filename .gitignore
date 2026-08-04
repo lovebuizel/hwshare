@@ -1,0 +1,27 @@
+# Binaries
+build/bin/
+build/windows/
+*.exe
+*.app
+*.dmg
+
+# Frontend
+node_modules/
+frontend/dist/
+frontend/package.json.md5
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Env / secrets
+.env
+*.pfx
+store/identity.json
+
+# Go
+*.test
+coverage.out
