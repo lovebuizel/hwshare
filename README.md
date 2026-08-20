@@ -6,6 +6,8 @@
 ![Wails](https://img.shields.io/badge/Wails-v2-red)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey)
 
+![hwshare demo](demo.png)
+
 ## 功能
 
 - 顯示 CPU、主機板、GPU、RAM、SSD／HDD、OS
