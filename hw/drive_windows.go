@@ -8,14 +8,6 @@ import (
 	"github.com/yusufpapurcu/wmi"
 )
 
-// MSFT_PhysicalDisk MediaType values
-const (
-	mediaUnspecified = 0
-	mediaHDD         = 3
-	mediaSSD         = 4
-	mediaSCM         = 5
-)
-
 type msftPhysicalDisk struct {
 	FriendlyName string
 	Model        string
@@ -23,32 +15,43 @@ type msftPhysicalDisk struct {
 	MediaType    uint16
 	Size         uint64
 	BusType      uint16
+	SpindleSpeed uint32
 }
 
 type win32DiskDrive struct {
-	Model        string
-	Manufacturer string
-	Size         uint64
+	Model         string
+	Manufacturer  string
+	Size          uint64
 	InterfaceType string
-	MediaType    string
-	PNPDeviceID  string
+	MediaType     string
+	PNPDeviceID   string
 }
 
 func collectDrives() []Drive {
-	if drives := collectDrivesMSFT(); len(drives) > 0 {
-		return drives
+	msft := collectDrivesMSFT()
+	if len(msft) == 0 {
+		return collectDrivesWin32()
 	}
-	return collectDrivesWin32()
+	// MSFT can omit old HDDs (Unspecified media / Size 0). Fill gaps from Win32.
+	return mergeMissingDrives(msft, collectDrivesWin32())
 }
 
 func collectDrivesMSFT() []Drive {
 	var rows []msftPhysicalDisk
 	// Storage namespace is required for MSFT_PhysicalDisk.
 	err := wmi.QueryNamespace(
-		"SELECT FriendlyName, Model, Manufacturer, MediaType, Size, BusType FROM MSFT_PhysicalDisk",
+		"SELECT FriendlyName, Model, Manufacturer, MediaType, Size, BusType, SpindleSpeed FROM MSFT_PhysicalDisk",
 		&rows,
 		`root\Microsoft\Windows\Storage`,
 	)
+	if len(rows) == 0 {
+		// Older hosts may lack SpindleSpeed; retry without it.
+		err = wmi.QueryNamespace(
+			"SELECT FriendlyName, Model, Manufacturer, MediaType, Size, BusType FROM MSFT_PhysicalDisk",
+			&rows,
+			`root\Microsoft\Windows\Storage`,
+		)
+	}
 	if len(rows) == 0 {
 		_ = err
 		return nil
@@ -60,15 +63,14 @@ func collectDrivesMSFT() []Drive {
 			continue
 		}
 		// BusType 7 = USB — skip removable/external flash for cleaner share cards.
-		if r.BusType == 7 {
+		if r.BusType == busUSB {
 			continue
 		}
-		kind := mediaTypeToKind(r.MediaType, r.Model, r.FriendlyName)
-		if kind == "" {
-			continue
-		}
-
 		model := cleanModelName(firstNonEmpty(r.Model, r.FriendlyName))
+		if model == "" {
+			continue
+		}
+		kind := classifyMSFTDrive(r.MediaType, r.BusType, r.SpindleSpeed, r.Model, r.FriendlyName)
 		d := Drive{
 			Kind:  kind,
 			Brand: scrubPlaceholder(r.Manufacturer),
@@ -116,37 +118,6 @@ func collectDrivesWin32() []Drive {
 		drives = append(drives, d)
 	}
 	return drives
-}
-
-func mediaTypeToKind(media uint16, model, friendly string) string {
-	switch media {
-	case mediaSSD, mediaSCM:
-		return "SSD"
-	case mediaHDD:
-		return "HDD"
-	default:
-		return inferDriveKind(model+" "+friendly, "", "")
-	}
-}
-
-func inferDriveKind(model, mediaType, pnp string) string {
-	blob := strings.ToLower(model + " " + mediaType + " " + pnp)
-	ssdHints := []string{"ssd", "nvme", "solid state", "m.2", "optane"}
-	for _, h := range ssdHints {
-		if strings.Contains(blob, h) {
-			return "SSD"
-		}
-	}
-	hddHints := []string{"hdd", "hard disk", "5400", "7200", "rpm"}
-	for _, h := range hddHints {
-		if strings.Contains(blob, h) {
-			return "HDD"
-		}
-	}
-	if strings.Contains(blob, "nvme") {
-		return "SSD"
-	}
-	return ""
 }
 
 func firstNonEmpty(values ...string) string {
