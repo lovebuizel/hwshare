@@ -1,0 +1,128 @@
+name: Build
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: '1.25'
+  NODE_VERSION: '24'
+  WAILS_VERSION: 'v2.13.0'
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (universal)
+            os: macos-latest
+            platform: darwin/universal
+            artifact: hwshare-macos-universal
+            asset: hwshare-macos-universal.dmg
+          - name: Windows (amd64)
+            os: windows-latest
+            platform: windows/amd64
+            artifact: hwshare-windows-amd64
+            asset: hwshare-windows-amd64.zip
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+
+      - name: Build
+        run: wails build -platform ${{ matrix.platform }} -clean -skipbindings
+
+      - name: Run Go tests
+        run: go test ./...
+
+      # macOS: build a .dmg. ditto (not cp) copies the bundle so symlinks and
+      # the executable bit survive; the /Applications symlink gives the usual
+      # drag-to-install window.
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          STAGE="$(mktemp -d)/hwshare"
+          mkdir -p "$STAGE"
+          ditto build/bin/hwshare.app "$STAGE/hwshare.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname hwshare -srcfolder "$STAGE" \
+            -fs HFS+ -format UDZO -ov "${{ matrix.asset }}"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path build/bin/hwshare.exe -DestinationPath ${{ matrix.asset }}
+        shell: pwsh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.asset }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      # Also publish the raw .exe as its own artifact for convenience.
+      - name: Upload raw exe
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: hwshare-exe
+          path: build/bin/hwshare.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List files
+        run: ls -R dist
+
+      - name: Create release
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            dist/hwshare-macos-universal.dmg
+            dist/hwshare-windows-amd64.zip
+            dist/hwshare.exe
